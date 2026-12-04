@@ -35,7 +35,19 @@ func main() {
 	routes.GET("/products", func(c *echo.Context) error {
 
 		response, err := prod.Run(func() (interface{}, error) {
-			resp, e := http.Get("http://products:8083/api/products")
+			req, e := http.NewRequestWithContext(
+				c.Request().Context(),
+				"GET",
+				"http://products:8083/api/products",
+				nil)
+
+			if e != nil {
+				return nil, e
+			}
+			if value := c.Request().Header.Get("X-Simulate-Failure"); value != "" {
+				req.Header.Set("X-Simulate-Failure", value)
+			}
+			resp, e := http.DefaultClient.Do(req)
 			if e != nil {
 				return nil, e
 			}
@@ -59,10 +71,24 @@ func main() {
 
 	routes.GET("/cart", func(c *echo.Context) error {
 		response, err := cart.Run(func() (interface{}, error) {
-			resp, e := http.Get("http://cart:8082/api/cart")
+			req, e := http.NewRequestWithContext(
+				c.Request().Context(),
+				"GET",
+				"http://cart:8082/api/cart",
+				nil)
+
 			if e != nil {
 				return nil, e
 			}
+
+			if value := c.Request().Header.Get("X-Simulate-Failure"); value != "" {
+				req.Header.Set("X-Simulate-Failure", value)
+			}
+			resp, e := http.DefaultClient.Do(req)
+			if e != nil {
+				return nil, e
+			}
+
 			defer resp.Body.Close()
 
 			if resp.StatusCode >= 500 {
