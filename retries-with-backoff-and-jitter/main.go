@@ -5,7 +5,9 @@ import (
 	"time"
 
 	h "retries-with-backoff-and-jitter/internal/handlers"
+	"retries-with-backoff-and-jitter/internal/jobs"
 	l "retries-with-backoff-and-jitter/internal/limiter"
+	w "retries-with-backoff-and-jitter/workers"
 
 	"github.com/joho/godotenv"
 	"github.com/labstack/echo/v5"
@@ -26,4 +28,10 @@ func main() {
 	}
 
 	// Start up the workers
+
+	jobs := make(chan jobs.Job, 10)
+
+	go w.RefreshCatalogWorker(jobs)
+	go w.LogCatalogWorker(jobs)
+
 }
