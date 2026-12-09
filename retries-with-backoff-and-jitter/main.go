@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"time"
 
@@ -23,15 +24,17 @@ func main() {
 	r := e.Group("/api")
 	r.GET("/products", h.GetProducts(l))
 
+	jobCh := make(chan jobs.Job, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	for workerID := 1; workerID <= 3; workerID++ {
+		go w.LogCatalogWorker(ctx, workerID, jobCh)
+	}
+	go w.RefreshCatalogWorker(jobCh)
+
 	if err := e.Start(":" + os.Getenv("PORT")); err != nil {
 		e.Logger.Error("failed to start server", "error", err)
 	}
-
-	// Start up the workers
-
-	jobs := make(chan jobs.Job, 10)
-
-	go w.RefreshCatalogWorker(jobs)
-	go w.LogCatalogWorker(jobs)
 
 }
