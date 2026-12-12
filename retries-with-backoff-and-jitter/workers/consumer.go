@@ -2,6 +2,7 @@ package workers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
@@ -13,7 +14,8 @@ import (
 
 const (
 	maxAttempts = 5
-	productsURL = "http://localhost:8080/api/products"
+	// products url is the endpoint for fetching products from the api.
+	url = "http://localhost:8080/api/products"
 )
 
 func backoff(attempt int) time.Duration {
@@ -56,13 +58,14 @@ func parseRetryAfter(value string) time.Duration {
 	return 0
 }
 
-func fetchProducts(ctx context.Context, client *http.Client, jobName string) ([]byte, error) {
+func fetch[T any](ctx context.Context, client *http.Client, url string) (T, error) {
+	var zero T
 	var lastErr error
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, productsURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return nil, err
+			return zero, err
 		}
 
 		resp, err := client.Do(req)
@@ -78,9 +81,13 @@ func fetchProducts(ctx context.Context, client *http.Client, jobName string) ([]
 				lastErr = readErr
 				retryable = true
 			} else if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-				return body, nil
+				var result T
+				if err := json.Unmarshal(body, &result); err != nil {
+					return zero, fmt.Errorf("decode response from %s: %w", url, err)
+				}
+				return result, nil
 			} else {
-				lastErr = fmt.Errorf("products API returned %s", resp.Status)
+				lastErr = fmt.Errorf("request to %s returned %s", url, resp.Status)
 				retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 				retryable = resp.StatusCode == http.StatusTooManyRequests ||
 					resp.StatusCode >= http.StatusInternalServerError
@@ -88,10 +95,10 @@ func fetchProducts(ctx context.Context, client *http.Client, jobName string) ([]
 		}
 
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return zero, ctx.Err()
 		}
 		if !retryable {
-			return nil, lastErr
+			return zero, lastErr
 		}
 		if attempt == maxAttempts-1 {
 			break
@@ -103,24 +110,24 @@ func fetchProducts(ctx context.Context, client *http.Client, jobName string) ([]
 			// do not all retry at the same instant.
 			delay += retryAfter
 		}
-		fmt.Printf("job %q attempt %d/%d failed (%v); retrying in %s\n",
-			jobName, attempt+1, maxAttempts, lastErr, delay)
+		fmt.Printf("request to %s attempt %d/%d failed (%v); retrying in %s\n",
+			url, attempt+1, maxAttempts, lastErr, delay)
 
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return zero, ctx.Err()
 		}
 	}
 
-	return nil, fmt.Errorf("retry budget exhausted after %d attempts: %w", maxAttempts, lastErr)
+	return zero, fmt.Errorf("retry budget exhausted after %d attempts: %w", maxAttempts, lastErr)
 }
 
 func LogCatalogWorker(ctx context.Context, workerID int, jobCh <-chan jobs.Job) {
 	client := &http.Client{Timeout: 3 * time.Second}
-
+	// The worker waits for either a cancellation signal or a job.
 	for {
 		select {
 		case <-ctx.Done():
@@ -130,12 +137,12 @@ func LogCatalogWorker(ctx context.Context, workerID int, jobCh <-chan jobs.Job) 
 				return
 			}
 
-			body, err := fetchProducts(ctx, client, job.Name)
+			products, err := fetch[[]map[string]any](ctx, client, url)
 			if err != nil {
 				fmt.Printf("worker %d: job %q failed: %v\n", workerID, job.Name, err)
 				continue
 			}
-			fmt.Printf("worker %d: job %q completed; fetched products: %s\n", workerID, job.Name, body)
+			fmt.Printf("worker %d: job %q completed; fetched products: %v\n", workerID, job.Name, products)
 		}
 	}
 }
